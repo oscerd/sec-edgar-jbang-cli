@@ -1,0 +1,16 @@
+# JBang
+.jbang/
+.camel-jbang/
+
+# Downloaded filings
+form4_filings/
+*.csv
+
+# Build artifacts
+*.class
+
+# Logs
+*.log
+
+# Files
+.done/

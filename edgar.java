@@ -47,10 +47,11 @@ import java.util.stream.Collectors;
 @Command(name = "edgar",
          mixinStandardHelpOptions = true,
          version = "edgar-cli 1.0",
-         description = "SEC EDGAR CLI - Download Form 4 and Form 13F filings",
+         description = "SEC EDGAR CLI - Download Form 4, Form 13F, and Form 8-K filings",
          subcommands = {
              EdgarCLI.Form4Command.class,
-             EdgarCLI.Form13FCommand.class
+             EdgarCLI.Form13FCommand.class,
+             EdgarCLI.Form8KCommand.class
          })
 class EdgarCLI implements Callable<Integer> {
 
@@ -81,7 +82,8 @@ class EdgarCLI implements Callable<Integer> {
 ╔══════════════════════════════════════════════════════════════════════════╗
 ║                    SEC EDGAR Unified CLI (JBang)                        ║
 ║                                                                          ║
-║  Form 4: Insider Trading  |  Form 13F: Institutional Holdings          ║
+║  Form 4: Insider Trading  |  Form 8-K: Material Events                 ║
+║  Form 13F: Institutional Holdings                                       ║
 ╚══════════════════════════════════════════════════════════════════════════╝
         """);
     }
@@ -155,6 +157,10 @@ class EdgarCLI implements Callable<Integer> {
                 description = "Verbose output")
         private boolean verbose;
 
+        @Option(names = {"--json"},
+                description = "Output results as JSON")
+        private boolean jsonOutput;
+
         @Override
         public Integer call() throws Exception {
             SECClient client = new SECClient(userAgent);
@@ -187,7 +193,7 @@ class EdgarCLI implements Callable<Integer> {
             List<String> targetCiks = new ArrayList<>();
             if (ciks != null) targetCiks.addAll(ciks);
             if (tickers != null && !tickers.isEmpty()) {
-                System.out.println("🔍 Looking up CIKs for tickers: " + String.join(", ", tickers));
+                if (!jsonOutput) System.out.println("🔍 Looking up CIKs for tickers: " + String.join(", ", tickers));
                 Map<String, String> tickerToCik = client.loadTickerToCikMapping();
                 for (String ticker : tickers) {
                     String cik = tickerToCik.get(ticker.toUpperCase());
@@ -200,27 +206,57 @@ class EdgarCLI implements Callable<Integer> {
                 }
             }
 
-            System.out.println("\n" + "=".repeat(80));
-            System.out.println("Form 4 Configuration:");
-            System.out.println("  Date Range: " + start + " to " + end);
-            System.out.println("  Filter: " + (targetCiks.isEmpty() ? "ALL companies" : targetCiks.size() + " company/companies"));
-            System.out.println("  Format: " + format.toUpperCase());
-            System.out.println("  Output: " + outputDir);
-            if (maxFilings != null) System.out.println("  Max Filings: " + maxFilings);
-            System.out.println("=".repeat(80) + "\n");
+            if (!jsonOutput) {
+                System.out.println("\n" + "=".repeat(80));
+                System.out.println("Form 4 Configuration:");
+                System.out.println("  Date Range: " + start + " to " + end);
+                System.out.println("  Filter: " + (targetCiks.isEmpty() ? "ALL companies" : targetCiks.size() + " company/companies"));
+                System.out.println("  Format: " + format.toUpperCase());
+                System.out.println("  Output: " + outputDir);
+                if (maxFilings != null) System.out.println("  Max Filings: " + maxFilings);
+                System.out.println("=".repeat(80) + "\n");
+            }
 
-            List<Form4Filing> allFilings = client.collectForm4Filings(start, end, targetCiks, verbose);
+            List<Form4Filing> allFilings = client.collectForm4Filings(start, end, targetCiks, verbose && !jsonOutput);
 
             if (allFilings.isEmpty()) {
-                System.out.println("ℹ️  No Form 4 filings found");
+                if (jsonOutput) {
+                    Gson gson = new com.google.gson.GsonBuilder().setPrettyPrinting().create();
+                    System.out.println(gson.toJson(new Form4JsonResult(start, end, new ArrayList<>())));
+                } else {
+                    System.out.println("ℹ️  No Form 4 filings found");
+                }
+                client.close();
                 return 0;
             }
 
-            System.out.println("📊 Found " + allFilings.size() + " Form 4 filing(s)");
+            if (!jsonOutput) System.out.println("📊 Found " + allFilings.size() + " Form 4 filing(s)");
 
             if (maxFilings != null && allFilings.size() > maxFilings) {
-                System.out.println("   Limiting to " + maxFilings + " filings");
+                if (!jsonOutput) System.out.println("   Limiting to " + maxFilings + " filings");
                 allFilings = allFilings.subList(0, maxFilings);
+            }
+
+            // JSON output mode
+            if (jsonOutput) {
+                // For JSON, we need to download and parse to get transaction details
+                if (!listOnly) {
+                    client.downloadForm4Filings(allFilings, outputDir, format, false);
+                }
+
+                List<Form4FilingResult> filingResults = new ArrayList<>();
+                for (Form4Filing filing : allFilings) {
+                    List<Form4Transaction> transactions = new ArrayList<>();
+                    if (!listOnly) {
+                        transactions = client.parseForm4Filing(filing, outputDir);
+                    }
+                    filingResults.add(new Form4FilingResult(filing, transactions));
+                }
+
+                Gson gson = new com.google.gson.GsonBuilder().setPrettyPrinting().create();
+                System.out.println(gson.toJson(new Form4JsonResult(start, end, filingResults)));
+                client.close();
+                return 0;
             }
 
             if (listOnly) {
@@ -397,6 +433,10 @@ class EdgarCLI implements Callable<Integer> {
                 description = "Verbose output")
         private boolean verbose;
 
+        @Option(names = {"--json"},
+                description = "Output results as JSON")
+        private boolean jsonOutput;
+
         @Override
         public Integer call() throws Exception {
             SECClient client = new SECClient(userAgent);
@@ -413,7 +453,7 @@ class EdgarCLI implements Callable<Integer> {
                     String cik = resolveFundName(name);
                     if (cik != null) {
                         targetCiks.add(cik);
-                        if (verbose) System.out.println("✓ Resolved '" + name + "' to CIK " + cik);
+                        if (verbose && !jsonOutput) System.out.println("✓ Resolved '" + name + "' to CIK " + cik);
                     } else {
                         System.err.println("⚠️  Warning: Unknown fund '" + name + "'");
                     }
@@ -433,26 +473,71 @@ class EdgarCLI implements Callable<Integer> {
             String targetQuarter = latest ? getLatestQuarter() :
                                   (quarter != null ? quarter : getPreviousQuarter());
 
-            System.out.println("\n" + "=".repeat(80));
-            System.out.println("Form 13F Configuration:");
-            System.out.println("  Funds: " + targetCiks.size() + " fund(s)");
-            System.out.println("  Quarter: " + targetQuarter);
-            if (ticker != null) System.out.println("  Filter: Positions in " + ticker);
-            System.out.println("  Output: " + outputDir);
-            System.out.println("=".repeat(80) + "\n");
+            if (!jsonOutput) {
+                System.out.println("\n" + "=".repeat(80));
+                System.out.println("Form 13F Configuration:");
+                System.out.println("  Funds: " + targetCiks.size() + " fund(s)");
+                System.out.println("  Quarter: " + targetQuarter);
+                if (ticker != null) System.out.println("  Filter: Positions in " + ticker);
+                System.out.println("  Output: " + outputDir);
+                System.out.println("=".repeat(80) + "\n");
+            }
 
             List<Form13FFiling> filings = new ArrayList<>();
             for (String cik : targetCiks) {
-                Form13FFiling filing = client.get13FFiling(cik, targetQuarter, verbose);
+                Form13FFiling filing = client.get13FFiling(cik, targetQuarter, verbose && !jsonOutput);
                 if (filing != null) filings.add(filing);
             }
 
             if (filings.isEmpty()) {
-                System.out.println("ℹ️  No 13F filings found");
+                if (jsonOutput) {
+                    Gson gson = new com.google.gson.GsonBuilder().setPrettyPrinting().create();
+                    System.out.println(gson.toJson(new Form13FJsonResult(targetQuarter, new ArrayList<>())));
+                } else {
+                    System.out.println("ℹ️  No 13F filings found");
+                }
+                client.close();
                 return 0;
             }
 
-            System.out.println("📊 Found " + filings.size() + " Form 13F filing(s)");
+            if (!jsonOutput) System.out.println("📊 Found " + filings.size() + " Form 13F filing(s)");
+
+            // JSON output mode
+            if (jsonOutput) {
+                // Download filings to parse holdings
+                if (!listOnly) {
+                    client.downloadForm13FFilings(filings, outputDir, false);
+                }
+
+                List<Form13FFilingResult> filingResults = new ArrayList<>();
+                for (Form13FFiling filing : filings) {
+                    List<Holding> holdings = new ArrayList<>();
+                    if (!listOnly) {
+                        holdings = client.parseAllXMLFiles(filing);
+
+                        // Apply filters
+                        if (ticker != null) {
+                            final String tickerFilter = ticker;
+                            holdings = holdings.stream()
+                                    .filter(h -> tickerFilter.equalsIgnoreCase(h.ticker))
+                                    .collect(Collectors.toList());
+                        }
+                        if (minValue != null) {
+                            final Long minValueFilter = minValue;
+                            holdings = holdings.stream()
+                                    .filter(h -> h.value >= minValueFilter)
+                                    .collect(Collectors.toList());
+                        }
+                        holdings.sort((a, b) -> Long.compare(b.value, a.value));
+                    }
+                    filingResults.add(new Form13FFilingResult(filing, holdings));
+                }
+
+                Gson gson = new com.google.gson.GsonBuilder().setPrettyPrinting().create();
+                System.out.println(gson.toJson(new Form13FJsonResult(targetQuarter, filingResults)));
+                client.close();
+                return 0;
+            }
 
             if (listOnly) {
                 listForm13FFilings(filings);
@@ -469,6 +554,7 @@ class EdgarCLI implements Callable<Integer> {
 
         private String resolveFundName(String name) {
             Map<String, String> KNOWN_FUNDS = Map.ofEntries(
+                // Original Top 10
                 Map.entry("BERKSHIRE", "0001067983"),
                 Map.entry("BRIDGEWATER", "0001350694"),
                 Map.entry("CITADEL", "0001423053"),
@@ -478,7 +564,65 @@ class EdgarCLI implements Callable<Integer> {
                 Map.entry("RENAISSANCE", "0001037389"),
                 Map.entry("POINT72", "0001603466"),
                 Map.entry("TIGER", "0001167483"),
-                Map.entry("SOROS", "0001029160")
+                Map.entry("SOROS", "0001029160"),
+
+                // Mega Funds
+                Map.entry("TWOSIGMA", "0001364371"),
+                Map.entry("TWO SIGMA", "0001364371"),
+                Map.entry("MILLENNIUM", "0001040273"),
+                Map.entry("ELLIOTT", "0001366943"),
+                Map.entry("DESHAW", "0001009207"),
+                Map.entry("DE SHAW", "0001009207"),
+                Map.entry("LONEPINE", "0001061768"),
+                Map.entry("LONE PINE", "0001061768"),
+                Map.entry("VIKING", "0001103804"),
+                Map.entry("FIDELITY", "0000315066"),
+                Map.entry("WELLINGTON", "0000105589"),
+                Map.entry("INVESCO", "0000914208"),
+
+                // Prominent Hedge Funds
+                Map.entry("PERSHING", "0001336528"),
+                Map.entry("THIRDPOINT", "0001040273"),
+                Map.entry("THIRD POINT", "0001040273"),
+                Map.entry("VALUEACT", "0001067446"),
+                Map.entry("ICAHN", "0000813828"),
+                Map.entry("BAUPOST", "0001061768"),
+                Map.entry("APPALOOSA", "0001067983"),
+                Map.entry("COATUE", "0001382519"),
+                Map.entry("GREENLIGHT", "0001079114"),
+                Map.entry("JANA", "0001159159"),
+                Map.entry("GLENVIEW", "0001138563"),
+
+                // Tech-Focused
+                Map.entry("ALTIMETER", "0001567051"),
+                Map.entry("WHALEROCK", "0001637970"),
+                Map.entry("WHALE ROCK", "0001637970"),
+                Map.entry("DRAGONEER", "0001656456"),
+                Map.entry("D1CAPITAL", "0001819520"),
+                Map.entry("D1 CAPITAL", "0001819520"),
+
+                // Value Investors
+                Map.entry("FAIRFAX", "0000915191"),
+                Map.entry("MARKEL", "0001096343"),
+                Map.entry("LOEWS", "0000060086"),
+
+                // Quantitative
+                Map.entry("AQR", "0001336528"),
+
+                // Activists
+                Map.entry("STARBOARD", "0001158239"),
+                Map.entry("TRIAN", "0001266561"),
+
+                // Index/Passive
+                Map.entry("STATESTREET", "0000093751"),
+                Map.entry("STATE STREET", "0000093751"),
+
+                // Endowments
+                Map.entry("HARVARD", "0001067817"),
+                Map.entry("YALE", "0001067817"),
+                Map.entry("STANFORD", "0001004980"),
+                Map.entry("PRINCETON", "0001438972"),
+                Map.entry("MIT", "0000909012")
             );
 
             String upper = name.toUpperCase();
@@ -590,6 +734,300 @@ class EdgarCLI implements Callable<Integer> {
                 for (HoldingRecord hr : holdings) {
                     csv.printRecord(hr.fundName, hr.holding.name, hr.holding.ticker,
                                    hr.holding.cusip, hr.holding.shares, hr.holding.value);
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    // FORM 8-K COMMAND - Material Events & News
+    // ========================================================================
+
+    @Command(name = "form8k",
+             description = "Download Form 8-K material events filings")
+    static class Form8KCommand implements Callable<Integer> {
+
+        @Option(names = {"-u", "--user-agent"},
+                description = "User-Agent with email (required by SEC)",
+                defaultValue = "${EDGAR_USER_AGENT:-EdgarCLI user@example.com}")
+        private String userAgent;
+
+        @Option(names = {"-o", "--output"},
+                description = "Output directory",
+                defaultValue = "form8k_filings")
+        private String outputDir;
+
+        @Option(names = {"-d", "--date"},
+                description = "Single date (YYYY-MM-DD)")
+        private String date;
+
+        @Option(names = {"-s", "--start"},
+                description = "Start date (YYYY-MM-DD)")
+        private String startDate;
+
+        @Option(names = {"-e", "--end"},
+                description = "End date (YYYY-MM-DD)")
+        private String endDate;
+
+        @Option(names = {"-t", "--ticker"},
+                description = "Stock ticker(s), comma-separated",
+                split = ",")
+        private List<String> tickers;
+
+        @Option(names = {"-c", "--cik"},
+                description = "CIK number(s), comma-separated",
+                split = ",")
+        private List<String> ciks;
+
+        @Option(names = {"--event-type"},
+                description = "Filter by event type (e.g., 2.02 for earnings, 5.02 for leadership)")
+        private String eventType;
+
+        @Option(names = {"-f", "--format"},
+                description = "File format: xml, html, or both",
+                defaultValue = "xml")
+        private String format;
+
+        @Option(names = {"-m", "--max"},
+                description = "Maximum number of filings to download")
+        private Integer maxFilings;
+
+        @Option(names = {"-l", "--last-days"},
+                description = "Download from last N days")
+        private Integer lastDays;
+
+        @Option(names = {"--list-only"},
+                description = "List filings without downloading")
+        private boolean listOnly;
+
+        @Option(names = {"--parse"},
+                description = "Parse and display event details")
+        private boolean parse;
+
+        @Option(names = {"--csv"},
+                description = "Output results to CSV file")
+        private String csvOutput;
+
+        @Option(names = {"-v", "--verbose"},
+                description = "Verbose output")
+        private boolean verbose;
+
+        @Option(names = {"--json"},
+                description = "Output results as JSON")
+        private boolean jsonOutput;
+
+        @Override
+        public Integer call() throws Exception {
+            SECClient client = new SECClient(userAgent);
+
+            if (!client.validateUserAgent()) {
+                return 1;
+            }
+
+            // Determine date range
+            String start, end;
+            if (date != null) {
+                start = end = date;
+            } else if (lastDays != null) {
+                LocalDate endDate = LocalDate.now().minusDays(1);
+                LocalDate startDate = endDate.minusDays(lastDays - 1);
+                start = startDate.format(DateTimeFormatter.ISO_LOCAL_DATE);
+                end = endDate.format(DateTimeFormatter.ISO_LOCAL_DATE);
+            } else if (startDate != null) {
+                start = startDate;
+                end = (endDate != null) ? endDate : startDate;
+            } else {
+                System.err.println("❌ Error: Must specify date(s)");
+                System.err.println("   --date 2024-12-04");
+                System.err.println("   --start 2024-12-01 --end 2024-12-04");
+                System.err.println("   --last-days 7");
+                return 1;
+            }
+
+            // Convert tickers to CIKs if needed
+            List<String> targetCiks = new ArrayList<>();
+            if (ciks != null) targetCiks.addAll(ciks);
+            if (tickers != null && !tickers.isEmpty()) {
+                if (!jsonOutput) System.out.println("🔍 Looking up CIKs for tickers: " + String.join(", ", tickers));
+                Map<String, String> tickerToCik = client.loadTickerToCikMapping();
+                for (String ticker : tickers) {
+                    String cik = tickerToCik.get(ticker.toUpperCase());
+                    if (cik != null) {
+                        targetCiks.add(cik);
+                        if (verbose) System.out.println("   " + ticker + " -> CIK " + cik);
+                    } else {
+                        System.err.println("⚠️  Warning: Ticker '" + ticker + "' not found");
+                    }
+                }
+            }
+
+            if (!jsonOutput) {
+                System.out.println("\n" + "=".repeat(80));
+                System.out.println("Form 8-K Configuration:");
+                System.out.println("  Date Range: " + start + " to " + end);
+                System.out.println("  Filter: " + (targetCiks.isEmpty() ? "ALL companies" : targetCiks.size() + " company/companies"));
+                if (eventType != null) System.out.println("  Event Type: Item " + eventType);
+                System.out.println("  Format: " + format.toUpperCase());
+                System.out.println("  Output: " + outputDir);
+                if (maxFilings != null) System.out.println("  Max Filings: " + maxFilings);
+                System.out.println("=".repeat(80) + "\n");
+            }
+
+            List<Form8KFiling> allFilings = client.collectForm8KFilings(start, end, targetCiks, verbose && !jsonOutput);
+
+            if (allFilings.isEmpty()) {
+                if (jsonOutput) {
+                    Gson gson = new com.google.gson.GsonBuilder().setPrettyPrinting().create();
+                    System.out.println(gson.toJson(new Form8KJsonResult(start, end, new ArrayList<>())));
+                } else {
+                    System.out.println("ℹ️  No Form 8-K filings found");
+                }
+                client.close();
+                return 0;
+            }
+
+            if (!jsonOutput) System.out.println("📊 Found " + allFilings.size() + " Form 8-K filing(s)");
+
+            if (maxFilings != null && allFilings.size() > maxFilings) {
+                if (!jsonOutput) System.out.println("   Limiting to " + maxFilings + " filings");
+                allFilings = allFilings.subList(0, maxFilings);
+            }
+
+            // JSON output mode
+            if (jsonOutput) {
+                List<Form8KFilingResult> filingResults = new ArrayList<>();
+                for (Form8KFiling filing : allFilings) {
+                    List<Form8KEvent> events = client.parseForm8KFiling(filing, outputDir);
+
+                    // Apply event type filter if specified
+                    if (eventType != null) {
+                        final String eventFilter = eventType;
+                        events = events.stream()
+                                .filter(e -> e.itemNumbers.contains(eventFilter))
+                                .collect(Collectors.toList());
+                    }
+
+                    List<Form8KEventResult> eventResults = events.stream()
+                            .map(Form8KEventResult::new)
+                            .collect(Collectors.toList());
+                    filingResults.add(new Form8KFilingResult(filing, eventResults));
+                }
+
+                Gson gson = new com.google.gson.GsonBuilder().setPrettyPrinting().create();
+                System.out.println(gson.toJson(new Form8KJsonResult(start, end, filingResults)));
+                client.close();
+                return 0;
+            }
+
+            if (listOnly) {
+                listForm8KFilings(allFilings);
+            } else {
+                System.out.println("\n📥 Downloading filings...\n");
+                int downloaded = client.downloadForm8KFilings(allFilings, outputDir, format, verbose);
+                client.createForm8KIndex(allFilings, outputDir);
+
+                System.out.println("\n" + "=".repeat(80));
+                System.out.println("✅ Download Complete!");
+                System.out.println("=".repeat(80));
+                System.out.println("📊 Summary:");
+                System.out.println("   Files downloaded: " + downloaded);
+                System.out.println("   Output directory: " + outputDir);
+                System.out.println("   Index file: " + outputDir + "/filings_index.csv");
+                System.out.println("=".repeat(80));
+
+                if (parse) {
+                    parseAndDisplayForm8KEvents(client, allFilings, outputDir, csvOutput, eventType);
+                }
+            }
+
+            if (csvOutput != null && !parse) {
+                exportForm8KToCSV(allFilings, csvOutput);
+            }
+
+            client.close();
+            return 0;
+        }
+
+        private void listForm8KFilings(List<Form8KFiling> filings) {
+            System.out.println("\n" + "=".repeat(80));
+            System.out.println("Form 8-K Filings:");
+            System.out.println("=".repeat(80));
+            for (int i = 0; i < filings.size(); i++) {
+                Form8KFiling f = filings.get(i);
+                System.out.printf("%4d. %-50s CIK: %s Date: %s%n",
+                        i + 1, truncate(f.companyName, 50), f.cik, f.filingDate);
+            }
+            System.out.println("=".repeat(80));
+        }
+
+        private void exportForm8KToCSV(List<Form8KFiling> filings, String filename) throws IOException {
+            try (FileWriter fw = new FileWriter(filename);
+                 CSVPrinter csv = new CSVPrinter(fw, CSVFormat.DEFAULT.withHeader(
+                         "CIK", "Company", "Filing Date", "Accession Number"))) {
+                for (Form8KFiling f : filings) {
+                    csv.printRecord(f.cik, f.companyName, f.filingDate, f.accessionNumber);
+                }
+            }
+        }
+
+        private void parseAndDisplayForm8KEvents(SECClient client, List<Form8KFiling> filings,
+                                                  String outputDir, String csvOutput, String eventFilter) throws Exception {
+            System.out.println("\n" + "=".repeat(80));
+            System.out.println("Material Events:");
+            System.out.println("=".repeat(80));
+
+            List<Form8KEvent> allEvents = new ArrayList<>();
+
+            for (Form8KFiling filing : filings) {
+                List<Form8KEvent> events = client.parseForm8KFiling(filing, outputDir);
+                allEvents.addAll(events);
+            }
+
+            if (allEvents.isEmpty()) {
+                System.out.println("No events found in the filings.");
+                return;
+            }
+
+            // Filter by event type if specified
+            if (eventFilter != null) {
+                allEvents = allEvents.stream()
+                        .filter(e -> e.itemNumbers.contains(eventFilter))
+                        .collect(Collectors.toList());
+            }
+
+            // Display summary table
+            System.out.println(String.format("\n%-10s %-30s %-15s %s",
+                    "Ticker", "Company", "Event Items", "Description"));
+            System.out.println("-".repeat(110));
+
+            for (Form8KEvent event : allEvents) {
+                String items = String.join(", ", event.itemNumbers);
+                String description = event.getEventDescription();
+                System.out.printf("%-10s %-30s %-15s %s%n",
+                        truncate(event.ticker, 10),
+                        truncate(event.companyName, 30),
+                        truncate(items, 15),
+                        truncate(description, 50));
+            }
+
+            System.out.println("=".repeat(80));
+            System.out.println("Total Events: " + allEvents.size());
+
+            // Export to CSV if requested
+            if (csvOutput != null) {
+                exportForm8KEventsToCSV(allEvents, csvOutput);
+                System.out.println("💾 Events exported to: " + csvOutput);
+            }
+        }
+
+        private void exportForm8KEventsToCSV(List<Form8KEvent> events, String filename) throws IOException {
+            try (FileWriter fw = new FileWriter(filename);
+                 CSVPrinter csv = new CSVPrinter(fw, CSVFormat.DEFAULT.withHeader(
+                         "Ticker", "Company", "Filing Date", "Event Items", "Description"))) {
+                for (Form8KEvent event : events) {
+                    String items = String.join("; ", event.itemNumbers);
+                    csv.printRecord(event.ticker, event.companyName, event.filingDate,
+                                   items, event.getEventDescription());
                 }
             }
         }
@@ -1233,6 +1671,225 @@ class EdgarCLI implements Callable<Integer> {
             return transactions;
         }
 
+        List<Form8KFiling> collectForm8KFilings(String start, String end, List<String> filterCiks,
+                                                 boolean verbose) throws Exception {
+            LocalDate startDate = LocalDate.parse(start);
+            LocalDate endDate = LocalDate.parse(end);
+            LocalDate current = startDate;
+
+            List<Form8KFiling> allFilings = new ArrayList<>();
+            Set<String> filterSet = filterCiks.isEmpty() ? Collections.emptySet() :
+                    new HashSet<>(filterCiks.stream()
+                            .map(c -> String.format("%010d", Long.parseLong(c)))
+                            .collect(Collectors.toList()));
+
+            while (!current.isAfter(endDate)) {
+                String dateStr = current.format(DateTimeFormatter.ISO_LOCAL_DATE);
+                if (verbose) System.out.println("📅 Fetching filings for " + dateStr + "...");
+
+                List<Form8KFiling> dayFilings = getForm8KFilingsForDate(dateStr);
+
+                if (!filterSet.isEmpty()) {
+                    dayFilings = dayFilings.stream()
+                            .filter(f -> filterSet.contains(f.cik))
+                            .collect(Collectors.toList());
+                }
+
+                allFilings.addAll(dayFilings);
+                if (verbose && !dayFilings.isEmpty()) {
+                    System.out.println("   Found " + dayFilings.size() + " filing(s)");
+                }
+
+                current = current.plusDays(1);
+            }
+
+            return allFilings;
+        }
+
+        List<Form8KFiling> getForm8KFilingsForDate(String date) throws Exception {
+            LocalDate d = LocalDate.parse(date);
+            int year = d.getYear();
+            int quarter = (d.getMonthValue() - 1) / 3 + 1;
+            String dateStr = d.format(DateTimeFormatter.ofPattern("yyyyMMdd"));
+
+            String url = String.format("%s/Archives/edgar/daily-index/%d/QTR%d/master.%s.idx",
+                    SEC_URL, year, quarter, dateStr);
+
+            String content;
+            try {
+                content = makeRequest(url);
+            } catch (IOException e) {
+                if (e.getMessage().contains("404")) return new ArrayList<>();
+                throw e;
+            }
+
+            List<Form8KFiling> filings = new ArrayList<>();
+            String[] lines = content.split("\n");
+            boolean inData = false;
+
+            for (String line : lines) {
+                if (line.startsWith("CIK|Company Name|Form Type|Date Filed|File Name")) {
+                    inData = true;
+                    continue;
+                }
+                if (!inData || line.trim().isEmpty()) continue;
+
+                String[] parts = line.split("\\|");
+                if (parts.length >= 5 && "8-K".equals(parts[2].trim())) {
+                    String cik = String.format("%010d", Long.parseLong(parts[0].trim()));
+                    String company = parts[1].trim();
+                    String filingDate = parts[3].trim();
+                    String filename = parts[4].trim();
+                    String accession = filename.substring(filename.lastIndexOf('/') + 1).replace(".txt", "");
+
+                    filings.add(new Form8KFiling(cik, company, filingDate, accession, filename));
+                }
+            }
+
+            return filings;
+        }
+
+        int downloadForm8KFilings(List<Form8KFiling> filings, String outputDir, String format,
+                                  boolean verbose) throws Exception {
+            Path outPath = Paths.get(outputDir);
+            Files.createDirectories(outPath);
+
+            int downloaded = 0;
+            for (int i = 0; i < filings.size(); i++) {
+                Form8KFiling filing = filings.get(i);
+                System.out.printf("[%d/%d] %s - %s%n",
+                        i + 1, filings.size(), truncate(filing.companyName, 40), filing.filingDate);
+
+                try {
+                    downloadForm8KFiling(filing, outputDir, format, verbose);
+                    downloaded++;
+                } catch (Exception e) {
+                    System.err.println("   ❌ Error: " + e.getMessage());
+                }
+            }
+
+            return downloaded;
+        }
+
+        void downloadForm8KFiling(Form8KFiling filing, String outputDir, String format,
+                                  boolean verbose) throws Exception {
+            String accessionNoDash = filing.accessionNumber.replace("-", "");
+            String primaryDoc = getPrimaryDocument(filing.cik, filing.accessionNumber);
+
+            Path dateDir = Paths.get(outputDir, filing.filingDate, filing.cik);
+            Files.createDirectories(dateDir);
+
+            String baseUrl = String.format("%s/Archives/edgar/data/%d/%s",
+                    SEC_URL, Integer.parseInt(filing.cik), accessionNoDash);
+
+            List<String> formats = new ArrayList<>();
+            if ("xml".equals(format) || "both".equals(format)) formats.add("xml");
+            if ("html".equals(format) || "both".equals(format)) formats.add("html");
+
+            for (String fmt : formats) {
+                String doc = "xml".equals(fmt) ? primaryDoc : accessionNoDash + "-index.html";
+                String url = baseUrl + "/" + doc;
+                Path filePath = dateDir.resolve(accessionNoDash + "." + fmt);
+
+                String content = makeRequest(url);
+                Files.writeString(filePath, content);
+
+                if (verbose) System.out.println("   ✓ Saved: " + filePath);
+            }
+        }
+
+        void createForm8KIndex(List<Form8KFiling> filings, String outputDir) throws IOException {
+            Path indexPath = Paths.get(outputDir, "filings_index.csv");
+            boolean exists = Files.exists(indexPath);
+
+            try (FileWriter fw = new FileWriter(indexPath.toFile(), true);
+                 CSVPrinter csv = new CSVPrinter(fw, CSVFormat.DEFAULT)) {
+
+                if (!exists) {
+                    csv.printRecord("cik", "companyName", "filingDate", "accessionNumber");
+                }
+
+                for (Form8KFiling f : filings) {
+                    csv.printRecord(f.cik, f.companyName, f.filingDate, f.accessionNumber);
+                }
+            }
+
+            System.out.println("\nIndex updated: " + indexPath);
+        }
+
+        List<Form8KEvent> parseForm8KFiling(Form8KFiling filing, String outputDir) throws Exception {
+            List<Form8KEvent> events = new ArrayList<>();
+
+            // Download and parse the complete text filing
+            String accessionNoDash = filing.accessionNumber.replace("-", "");
+            String txtUrl = String.format("%s/Archives/edgar/data/%d/%s/%s.txt",
+                    SEC_URL, Integer.parseInt(filing.cik), accessionNoDash, filing.accessionNumber);
+
+            String content;
+            try {
+                content = makeRequest(txtUrl);
+            } catch (Exception e) {
+                return events; // Failed to fetch, return empty
+            }
+
+            // Get ticker from company tickers mapping
+            String ticker = "";
+            try {
+                Map<String, String> cikToTicker = new HashMap<>();
+                Map<String, String> tickerToCik = loadTickerToCikMapping();
+                for (Map.Entry<String, String> entry : tickerToCik.entrySet()) {
+                    cikToTicker.put(entry.getValue(), entry.getKey());
+                }
+                ticker = cikToTicker.getOrDefault(filing.cik, "");
+            } catch (Exception e) {
+                // Ignore if ticker lookup fails
+            }
+
+            // Parse item numbers from the SGML text
+            List<String> itemNumbers = new ArrayList<>();
+            Pattern itemPattern = Pattern.compile("ITEM\\s+(\\d+\\.\\d+)", Pattern.CASE_INSENSITIVE);
+            Matcher matcher = itemPattern.matcher(content);
+
+            Set<String> seenItems = new HashSet<>();
+            while (matcher.find()) {
+                String item = matcher.group(1);
+                if (seenItems.add(item)) {
+                    itemNumbers.add(item);
+                }
+            }
+
+            // Extract brief description from first few lines after each item
+            Map<String, String> itemDescriptions = new HashMap<>();
+            for (String item : itemNumbers) {
+                Pattern descPattern = Pattern.compile(
+                    "ITEM\\s+" + Pattern.quote(item) + "[^\\n]*\\n([^\\n<]{0,200})",
+                    Pattern.CASE_INSENSITIVE
+                );
+                Matcher descMatcher = descPattern.matcher(content);
+                if (descMatcher.find()) {
+                    String desc = descMatcher.group(1).trim();
+                    // Clean up description
+                    desc = desc.replaceAll("<[^>]+>", ""); // Remove HTML tags
+                    desc = desc.replaceAll("\\s+", " "); // Normalize whitespace
+                    if (!desc.isEmpty() && desc.length() > 10) {
+                        itemDescriptions.put(item, desc);
+                    }
+                }
+            }
+
+            Form8KEvent event = new Form8KEvent(
+                ticker,
+                filing.companyName,
+                filing.filingDate,
+                filing.cik,
+                itemNumbers
+            );
+            event.itemDescriptions = itemDescriptions;
+
+            events.add(event);
+            return events;
+        }
+
         void close() throws IOException {
             httpClient.close();
         }
@@ -1287,6 +1944,91 @@ class EdgarCLI implements Callable<Integer> {
         }
     }
 
+    static class Form8KFiling {
+        String cik;
+        String companyName;
+        String filingDate;
+        String accessionNumber;
+        String filename;
+
+        Form8KFiling(String cik, String companyName, String filingDate,
+                    String accessionNumber, String filename) {
+            this.cik = cik;
+            this.companyName = companyName;
+            this.filingDate = filingDate;
+            this.accessionNumber = accessionNumber;
+            this.filename = filename;
+        }
+    }
+
+    static class Form8KEvent {
+        String ticker;
+        String companyName;
+        String filingDate;
+        String cik;
+        List<String> itemNumbers;
+        Map<String, String> itemDescriptions;
+
+        Form8KEvent(String ticker, String companyName, String filingDate, String cik, List<String> itemNumbers) {
+            this.ticker = ticker;
+            this.companyName = companyName;
+            this.filingDate = filingDate;
+            this.cik = cik;
+            this.itemNumbers = itemNumbers;
+            this.itemDescriptions = new HashMap<>();
+        }
+
+        String getEventDescription() {
+            if (itemNumbers.isEmpty()) return "No items specified";
+
+            List<String> descriptions = new ArrayList<>();
+            for (String item : itemNumbers) {
+                // Use extracted description if available, otherwise use standard description
+                if (itemDescriptions != null && itemDescriptions.containsKey(item)) {
+                    descriptions.add("Item " + item + ": " + truncate(itemDescriptions.get(item), 80));
+                } else {
+                    descriptions.add(getItemDescription(item));
+                }
+            }
+            return String.join("; ", descriptions);
+        }
+
+        static String getItemDescription(String item) {
+            Map<String, String> itemDescriptions = Map.ofEntries(
+                Map.entry("1.01", "Material Agreement"),
+                Map.entry("1.02", "Termination of Material Agreement"),
+                Map.entry("1.03", "Bankruptcy/Receivership"),
+                Map.entry("1.04", "Mine Safety Disclosure"),
+                Map.entry("2.01", "Completion of Acquisition/Disposal"),
+                Map.entry("2.02", "Earnings Results"),
+                Map.entry("2.03", "Creation of Direct Financial Obligation"),
+                Map.entry("2.04", "Triggering Events"),
+                Map.entry("2.05", "Costs Associated with Exit/Disposal"),
+                Map.entry("2.06", "Material Impairments"),
+                Map.entry("3.01", "Notice of Delisting"),
+                Map.entry("3.02", "Unregistered Sales of Equity"),
+                Map.entry("3.03", "Material Modification of Rights"),
+                Map.entry("4.01", "Changes in Registrant's Accountants"),
+                Map.entry("4.02", "Non-Reliance on Prior Financials"),
+                Map.entry("5.01", "Changes in Control"),
+                Map.entry("5.02", "Departure/Election of Directors/Officers"),
+                Map.entry("5.03", "Amendments to Articles/Bylaws"),
+                Map.entry("5.04", "Temporary Suspension of Trading"),
+                Map.entry("5.05", "Amendments to Code of Ethics"),
+                Map.entry("5.06", "Change in Shell Company Status"),
+                Map.entry("5.07", "Submission of Matters to Vote"),
+                Map.entry("5.08", "Shareholder Director Nominations"),
+                Map.entry("6.01", "ABS Informational Materials"),
+                Map.entry("6.02", "Change of Servicer"),
+                Map.entry("6.03", "Change in Credit Enhancement"),
+                Map.entry("7.01", "Regulation FD Disclosure"),
+                Map.entry("8.01", "Other Events"),
+                Map.entry("9.01", "Financial Statements/Exhibits")
+            );
+            return itemDescriptions.getOrDefault(item, "Item " + item);
+        }
+    }
+
     static class Form13FFiling {
         String cik;
         String fundName;
@@ -1329,6 +2071,133 @@ class EdgarCLI implements Callable<Integer> {
         HoldingRecord(String fundName, Holding holding) {
             this.fundName = fundName;
             this.holding = holding;
+        }
+    }
+
+    // ========================================================================
+    // JSON RESULT CLASSES
+    // ========================================================================
+
+    static class DateRange {
+        String start;
+        String end;
+
+        DateRange(String start, String end) {
+            this.start = start;
+            this.end = end;
+        }
+    }
+
+    static class Form4FilingResult {
+        String cik;
+        String companyName;
+        String filingDate;
+        String accessionNumber;
+        List<Form4Transaction> transactions;
+
+        Form4FilingResult(Form4Filing filing, List<Form4Transaction> transactions) {
+            this.cik = filing.cik;
+            this.companyName = filing.companyName;
+            this.filingDate = filing.filingDate;
+            this.accessionNumber = filing.accessionNumber;
+            this.transactions = transactions;
+        }
+    }
+
+    static class Form4JsonResult {
+        String command = "form4";
+        DateRange dateRange;
+        List<Form4FilingResult> filings;
+        int totalFilings;
+        int totalTransactions;
+
+        Form4JsonResult(String start, String end, List<Form4FilingResult> filings) {
+            this.dateRange = new DateRange(start, end);
+            this.filings = filings;
+            this.totalFilings = filings.size();
+            this.totalTransactions = filings.stream()
+                .mapToInt(f -> f.transactions != null ? f.transactions.size() : 0)
+                .sum();
+        }
+    }
+
+    static class Form13FFilingResult {
+        String cik;
+        String fundName;
+        String quarter;
+        String filingDate;
+        String accessionNumber;
+        List<Holding> holdings;
+        int totalHoldings;
+        long totalValue;
+
+        Form13FFilingResult(Form13FFiling filing, List<Holding> holdings) {
+            this.cik = filing.cik;
+            this.fundName = filing.fundName;
+            this.quarter = filing.quarter;
+            this.filingDate = filing.filingDate;
+            this.accessionNumber = filing.accessionNumber;
+            this.holdings = holdings;
+            this.totalHoldings = holdings.size();
+            this.totalValue = holdings.stream().mapToLong(h -> h.value).sum();
+        }
+    }
+
+    static class Form13FJsonResult {
+        String command = "form13f";
+        String quarter;
+        List<Form13FFilingResult> filings;
+        int totalFilings;
+
+        Form13FJsonResult(String quarter, List<Form13FFilingResult> filings) {
+            this.quarter = quarter;
+            this.filings = filings;
+            this.totalFilings = filings.size();
+        }
+    }
+
+    static class Form8KFilingResult {
+        String cik;
+        String companyName;
+        String filingDate;
+        String accessionNumber;
+        List<Form8KEventResult> events;
+
+        Form8KFilingResult(Form8KFiling filing, List<Form8KEventResult> events) {
+            this.cik = filing.cik;
+            this.companyName = filing.companyName;
+            this.filingDate = filing.filingDate;
+            this.accessionNumber = filing.accessionNumber;
+            this.events = events;
+        }
+    }
+
+    static class Form8KEventResult {
+        String ticker;
+        List<String> itemNumbers;
+        String description;
+
+        Form8KEventResult(Form8KEvent event) {
+            this.ticker = event.ticker;
+            this.itemNumbers = event.itemNumbers;
+            this.description = event.getEventDescription();
+        }
+    }
+
+    static class Form8KJsonResult {
+        String command = "form8k";
+        DateRange dateRange;
+        List<Form8KFilingResult> filings;
+        int totalFilings;
+        int totalEvents;
+
+        Form8KJsonResult(String start, String end, List<Form8KFilingResult> filings) {
+            this.dateRange = new DateRange(start, end);
+            this.filings = filings;
+            this.totalFilings = filings.size();
+            this.totalEvents = filings.stream()
+                .mapToInt(f -> f.events != null ? f.events.size() : 0)
+                .sum();
         }
     }
 
