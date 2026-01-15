@@ -1,0 +1,8 @@
+{
+  "aliases": {
+    "edgar": {
+      "script-ref": "edgar.java",
+      "description": "SEC EDGAR CLI - Download Form 4, Form 13F, Form 8-K, and Form 10-K/10-Q filings"
+    }
+  }
+}
