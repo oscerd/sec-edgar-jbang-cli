@@ -47,11 +47,12 @@ import java.util.stream.Collectors;
 @Command(name = "edgar",
          mixinStandardHelpOptions = true,
          version = "edgar-cli 1.0",
-         description = "SEC EDGAR CLI - Download Form 4, Form 13F, and Form 8-K filings",
+         description = "SEC EDGAR CLI - Download Form 4, Form 13F, Form 8-K, and Form 10-K/10-Q filings",
          subcommands = {
              EdgarCLI.Form4Command.class,
              EdgarCLI.Form13FCommand.class,
-             EdgarCLI.Form8KCommand.class
+             EdgarCLI.Form8KCommand.class,
+             EdgarCLI.Form10Command.class
          })
 class EdgarCLI implements Callable<Integer> {
 
@@ -82,8 +83,8 @@ class EdgarCLI implements Callable<Integer> {
 ╔══════════════════════════════════════════════════════════════════════════╗
 ║                    SEC EDGAR Unified CLI (JBang)                        ║
 ║                                                                          ║
-║  Form 4: Insider Trading  |  Form 8-K: Material Events                 ║
-║  Form 13F: Institutional Holdings                                       ║
+║  Form 4: Insider Trading     |  Form 8-K: Material Events              ║
+║  Form 13F: Institutional     |  Form 10-K/10-Q: Annual & Quarterly     ║
 ╚══════════════════════════════════════════════════════════════════════════╝
         """);
     }
@@ -1034,6 +1035,207 @@ class EdgarCLI implements Callable<Integer> {
     }
 
     // ========================================================================
+    // FORM 10-K/10-Q COMMAND - Annual & Quarterly Reports
+    // ========================================================================
+
+    @Command(name = "form10",
+             description = "Download Form 10-K (annual) and 10-Q (quarterly) financial reports")
+    static class Form10Command implements Callable<Integer> {
+
+        @Option(names = {"-u", "--user-agent"},
+                description = "User-Agent with email (required by SEC)",
+                defaultValue = "${EDGAR_USER_AGENT:-EdgarCLI user@example.com}")
+        private String userAgent;
+
+        @Option(names = {"-o", "--output"},
+                description = "Output directory",
+                defaultValue = "form10_filings")
+        private String outputDir;
+
+        @Option(names = {"-t", "--ticker"},
+                description = "Stock ticker(s), comma-separated",
+                split = ",")
+        private List<String> tickers;
+
+        @Option(names = {"-c", "--cik"},
+                description = "CIK number(s), comma-separated",
+                split = ",")
+        private List<String> ciks;
+
+        @Option(names = {"--type"},
+                description = "Form type: 10-K, 10-Q, or both",
+                defaultValue = "both")
+        private String formType;
+
+        @Option(names = {"-y", "--year"},
+                description = "Fiscal year (e.g., 2024)")
+        private Integer year;
+
+        @Option(names = {"-n", "--count"},
+                description = "Number of recent filings to retrieve",
+                defaultValue = "4")
+        private int count;
+
+        @Option(names = {"--latest"},
+                description = "Download only the latest filing")
+        private boolean latest;
+
+        @Option(names = {"--list-only"},
+                description = "List filings without downloading")
+        private boolean listOnly;
+
+        @Option(names = {"--csv"},
+                description = "Output results to CSV file")
+        private String csvOutput;
+
+        @Option(names = {"-v", "--verbose"},
+                description = "Verbose output")
+        private boolean verbose;
+
+        @Option(names = {"--json"},
+                description = "Output results as JSON")
+        private boolean jsonOutput;
+
+        @Override
+        public Integer call() throws Exception {
+            SECClient client = new SECClient(userAgent);
+
+            if (!client.validateUserAgent()) {
+                return 1;
+            }
+
+            // Convert tickers to CIKs if needed
+            List<String> targetCiks = new ArrayList<>();
+            if (ciks != null) targetCiks.addAll(ciks);
+            if (tickers != null && !tickers.isEmpty()) {
+                if (!jsonOutput) System.out.println("🔍 Looking up CIKs for tickers: " + String.join(", ", tickers));
+                Map<String, String> tickerToCik = client.loadTickerToCikMapping();
+                for (String ticker : tickers) {
+                    String cik = tickerToCik.get(ticker.toUpperCase());
+                    if (cik != null) {
+                        targetCiks.add(cik);
+                        if (verbose && !jsonOutput) System.out.println("   " + ticker + " -> CIK " + cik);
+                    } else {
+                        System.err.println("⚠️  Warning: Ticker '" + ticker + "' not found");
+                    }
+                }
+            }
+
+            if (targetCiks.isEmpty()) {
+                System.err.println("❌ Error: Must specify company via --ticker or --cik");
+                return 1;
+            }
+
+            // Determine form types to fetch
+            List<String> formTypes = new ArrayList<>();
+            if ("10-K".equalsIgnoreCase(formType) || "10K".equalsIgnoreCase(formType)) {
+                formTypes.add("10-K");
+            } else if ("10-Q".equalsIgnoreCase(formType) || "10Q".equalsIgnoreCase(formType)) {
+                formTypes.add("10-Q");
+            } else {
+                formTypes.add("10-K");
+                formTypes.add("10-Q");
+            }
+
+            int limit = latest ? 1 : count;
+
+            if (!jsonOutput) {
+                System.out.println("\n" + "=".repeat(80));
+                System.out.println("Form 10-K/10-Q Configuration:");
+                System.out.println("  Companies: " + targetCiks.size());
+                System.out.println("  Form Types: " + String.join(", ", formTypes));
+                if (year != null) System.out.println("  Year: " + year);
+                System.out.println("  Max Filings: " + limit + " per company");
+                System.out.println("  Output: " + outputDir);
+                System.out.println("=".repeat(80) + "\n");
+            }
+
+            List<Form10Filing> allFilings = new ArrayList<>();
+            for (String cik : targetCiks) {
+                List<Form10Filing> filings = client.get10KQFilings(cik, formTypes, year, limit, verbose && !jsonOutput);
+                allFilings.addAll(filings);
+            }
+
+            if (allFilings.isEmpty()) {
+                if (jsonOutput) {
+                    Gson gson = new com.google.gson.GsonBuilder().setPrettyPrinting().create();
+                    System.out.println(gson.toJson(new Form10JsonResult(formTypes, year, new ArrayList<>())));
+                } else {
+                    System.out.println("ℹ️  No 10-K/10-Q filings found");
+                }
+                client.close();
+                return 0;
+            }
+
+            if (!jsonOutput) System.out.println("📊 Found " + allFilings.size() + " filing(s)");
+
+            // JSON output mode
+            if (jsonOutput) {
+                List<Form10FilingResult> filingResults = allFilings.stream()
+                        .map(Form10FilingResult::new)
+                        .collect(Collectors.toList());
+
+                Gson gson = new com.google.gson.GsonBuilder().setPrettyPrinting().create();
+                System.out.println(gson.toJson(new Form10JsonResult(formTypes, year, filingResults)));
+                client.close();
+                return 0;
+            }
+
+            if (listOnly) {
+                listForm10Filings(allFilings);
+            } else {
+                System.out.println("\n📥 Downloading filings...\n");
+                int downloaded = client.downloadForm10Filings(allFilings, outputDir, verbose);
+
+                System.out.println("\n" + "=".repeat(80));
+                System.out.println("✅ Download Complete!");
+                System.out.println("=".repeat(80));
+                System.out.println("📊 Summary:");
+                System.out.println("   Files downloaded: " + downloaded);
+                System.out.println("   Output directory: " + outputDir);
+                System.out.println("=".repeat(80));
+            }
+
+            if (csvOutput != null) {
+                exportForm10ToCSV(allFilings, csvOutput);
+                if (!jsonOutput) System.out.println("💾 Filings exported to: " + csvOutput);
+            }
+
+            client.close();
+            return 0;
+        }
+
+        private void listForm10Filings(List<Form10Filing> filings) {
+            System.out.println("\n" + "=".repeat(80));
+            System.out.println("Form 10-K/10-Q Filings:");
+            System.out.println("=".repeat(80));
+            System.out.println(String.format("%-6s %-8s %-40s %-12s %s",
+                    "Form", "Ticker", "Company", "Filed", "Period"));
+            System.out.println("-".repeat(80));
+            for (Form10Filing f : filings) {
+                System.out.printf("%-6s %-8s %-40s %-12s %s%n",
+                        f.formType,
+                        truncate(f.ticker, 8),
+                        truncate(f.companyName, 40),
+                        f.filingDate,
+                        f.periodOfReport);
+            }
+            System.out.println("=".repeat(80));
+        }
+
+        private void exportForm10ToCSV(List<Form10Filing> filings, String filename) throws IOException {
+            try (FileWriter fw = new FileWriter(filename);
+                 CSVPrinter csv = new CSVPrinter(fw, CSVFormat.DEFAULT.withHeader(
+                         "Form Type", "Ticker", "Company", "CIK", "Filing Date", "Period of Report", "Accession Number"))) {
+                for (Form10Filing f : filings) {
+                    csv.printRecord(f.formType, f.ticker, f.companyName, f.cik,
+                                   f.filingDate, f.periodOfReport, f.accessionNumber);
+                }
+            }
+        }
+    }
+
+    // ========================================================================
     // SHARED CLIENT AND UTILITIES
     // ========================================================================
 
@@ -1890,6 +2092,109 @@ class EdgarCLI implements Callable<Integer> {
             return events;
         }
 
+        List<Form10Filing> get10KQFilings(String cik, List<String> formTypes, Integer year, int limit, boolean verbose) throws Exception {
+            cik = String.format("%010d", Long.parseLong(cik));
+            String url = BASE_URL + "/submissions/CIK" + cik + ".json";
+
+            if (verbose) System.out.println("📥 Fetching submissions for CIK " + cik + "...");
+
+            String json = makeRequest(url);
+            JsonObject data = gson.fromJson(json, JsonObject.class);
+
+            String companyName = data.get("name").getAsString();
+
+            // Get ticker if available
+            String ticker = "";
+            if (data.has("tickers") && data.getAsJsonArray("tickers").size() > 0) {
+                ticker = data.getAsJsonArray("tickers").get(0).getAsString();
+            }
+
+            JsonObject recentFilings = data.getAsJsonObject("filings").getAsJsonObject("recent");
+
+            List<Form10Filing> filings = new ArrayList<>();
+            int numFilings = recentFilings.getAsJsonArray("form").size();
+
+            for (int i = 0; i < numFilings && filings.size() < limit; i++) {
+                String form = recentFilings.getAsJsonArray("form").get(i).getAsString();
+
+                // Check if form type matches (handle amendments like 10-K/A, 10-Q/A)
+                boolean matches = false;
+                for (String targetType : formTypes) {
+                    if (form.equals(targetType) || form.equals(targetType + "/A")) {
+                        matches = true;
+                        break;
+                    }
+                }
+                if (!matches) continue;
+
+                String filingDate = recentFilings.getAsJsonArray("filingDate").get(i).getAsString();
+                String accession = recentFilings.getAsJsonArray("accessionNumber").get(i).getAsString();
+                String primaryDoc = recentFilings.getAsJsonArray("primaryDocument").get(i).getAsString();
+
+                // Get period of report if available
+                String periodOfReport = "";
+                if (recentFilings.has("reportDate") && recentFilings.getAsJsonArray("reportDate").size() > i) {
+                    periodOfReport = recentFilings.getAsJsonArray("reportDate").get(i).getAsString();
+                }
+
+                // Filter by year if specified
+                if (year != null) {
+                    LocalDate date = LocalDate.parse(filingDate);
+                    if (date.getYear() != year) continue;
+                }
+
+                filings.add(new Form10Filing(cik, ticker, companyName, form, filingDate, periodOfReport, accession, primaryDoc));
+            }
+
+            if (verbose) System.out.println("   Found " + filings.size() + " filing(s)");
+            return filings;
+        }
+
+        int downloadForm10Filings(List<Form10Filing> filings, String outputDir, boolean verbose) throws Exception {
+            Path outPath = Paths.get(outputDir);
+            Files.createDirectories(outPath);
+
+            int downloaded = 0;
+            for (int i = 0; i < filings.size(); i++) {
+                Form10Filing filing = filings.get(i);
+                System.out.printf("[%d/%d] %s - %s (%s)%n",
+                        i + 1, filings.size(), truncate(filing.companyName, 35), filing.formType, filing.filingDate);
+
+                try {
+                    String accessionNoDash = filing.accessionNumber.replace("-", "");
+                    Path filingDir = Paths.get(outputDir, filing.ticker.isEmpty() ? filing.cik : filing.ticker, filing.formType);
+                    Files.createDirectories(filingDir);
+
+                    String baseUrl = String.format("%s/Archives/edgar/data/%d/%s",
+                            SEC_URL, Integer.parseInt(filing.cik), accessionNoDash);
+
+                    // Download the primary document (usually the 10-K/10-Q HTML)
+                    String primaryUrl = baseUrl + "/" + filing.primaryDocument;
+                    Path primaryPath = filingDir.resolve(filing.filingDate + "_" + filing.primaryDocument);
+                    String content = makeRequest(primaryUrl);
+                    Files.writeString(primaryPath, content);
+                    if (verbose) System.out.println("   ✓ Saved: " + primaryPath);
+
+                    // Also download the index page
+                    String indexUrl = baseUrl + "/" + accessionNoDash + "-index.html";
+                    Path indexPath = filingDir.resolve(filing.filingDate + "_index.html");
+                    try {
+                        String indexContent = makeRequest(indexUrl);
+                        Files.writeString(indexPath, indexContent);
+                        if (verbose) System.out.println("   ✓ Saved: " + indexPath);
+                    } catch (Exception e) {
+                        // Index page optional
+                    }
+
+                    downloaded++;
+                } catch (Exception e) {
+                    System.err.println("   ❌ Error: " + e.getMessage());
+                }
+            }
+
+            return downloaded;
+        }
+
         void close() throws IOException {
             httpClient.close();
         }
@@ -2026,6 +2331,29 @@ class EdgarCLI implements Callable<Integer> {
                 Map.entry("9.01", "Financial Statements/Exhibits")
             );
             return itemDescriptions.getOrDefault(item, "Item " + item);
+        }
+    }
+
+    static class Form10Filing {
+        String cik;
+        String ticker;
+        String companyName;
+        String formType;
+        String filingDate;
+        String periodOfReport;
+        String accessionNumber;
+        String primaryDocument;
+
+        Form10Filing(String cik, String ticker, String companyName, String formType,
+                    String filingDate, String periodOfReport, String accessionNumber, String primaryDocument) {
+            this.cik = cik;
+            this.ticker = ticker;
+            this.companyName = companyName;
+            this.formType = formType;
+            this.filingDate = filingDate;
+            this.periodOfReport = periodOfReport;
+            this.accessionNumber = accessionNumber;
+            this.primaryDocument = primaryDocument;
         }
     }
 
@@ -2198,6 +2526,41 @@ class EdgarCLI implements Callable<Integer> {
             this.totalEvents = filings.stream()
                 .mapToInt(f -> f.events != null ? f.events.size() : 0)
                 .sum();
+        }
+    }
+
+    static class Form10FilingResult {
+        String cik;
+        String ticker;
+        String companyName;
+        String formType;
+        String filingDate;
+        String periodOfReport;
+        String accessionNumber;
+
+        Form10FilingResult(Form10Filing filing) {
+            this.cik = filing.cik;
+            this.ticker = filing.ticker;
+            this.companyName = filing.companyName;
+            this.formType = filing.formType;
+            this.filingDate = filing.filingDate;
+            this.periodOfReport = filing.periodOfReport;
+            this.accessionNumber = filing.accessionNumber;
+        }
+    }
+
+    static class Form10JsonResult {
+        String command = "form10";
+        List<String> formTypes;
+        Integer year;
+        List<Form10FilingResult> filings;
+        int totalFilings;
+
+        Form10JsonResult(List<String> formTypes, Integer year, List<Form10FilingResult> filings) {
+            this.formTypes = formTypes;
+            this.year = year;
+            this.filings = filings;
+            this.totalFilings = filings.size();
         }
     }
 

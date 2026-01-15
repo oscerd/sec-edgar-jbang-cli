@@ -1,6 +1,6 @@
 # SEC EDGAR CLI
 
-JBang script for downloading SEC filings. Supports Form 4 (insider trading), Form 13F (institutional holdings), and Form 8-K (material events).
+JBang script for downloading SEC filings. Supports Form 4 (insider trading), Form 13F (institutional holdings), Form 8-K (material events), and Form 10-K/10-Q (annual and quarterly reports).
 
 ## Requirements
 
@@ -26,68 +26,162 @@ SEC requires a User-Agent header with your email:
 export EDGAR_USER_AGENT="YourName you@email.com"
 ```
 
-## Usage
+## Commands
 
-### Form 4 - Insider Trading
+### form4 - Insider Trading
+
+Download Form 4 insider trading filings.
 
 ```bash
-# Single ticker, single date
+jbang edgar.java form4 [options]
+```
+
+| Option | Description |
+|--------|-------------|
+| `-t, --ticker` | Stock ticker(s), comma-separated |
+| `-c, --cik` | CIK number(s), comma-separated |
+| `-d, --date` | Single date (YYYY-MM-DD) |
+| `-s, --start` | Start date (YYYY-MM-DD) |
+| `-e, --end` | End date (YYYY-MM-DD) |
+| `-l, --last-days` | Download from last N days |
+| `-m, --max` | Maximum filings to download |
+| `-f, --format` | File format: xml, html, or both |
+| `-o, --output` | Output directory |
+| `--list-only` | List filings without downloading |
+| `--parse` | Parse and display transaction details |
+| `--csv` | Export results to CSV file |
+| `--json` | Output results as JSON |
+| `-v, --verbose` | Verbose output |
+
+**Examples:**
+```bash
 jbang edgar.java form4 --ticker AAPL --date 2024-12-05
-
-# Multiple tickers, last 7 days
 jbang edgar.java form4 --ticker AAPL,MSFT,GOOGL --last-days 7
-
-# Date range, export to CSV
 jbang edgar.java form4 --ticker TSLA --start 2024-01-01 --end 2024-12-31 --csv trades.csv
-
-# Parse transaction details
 jbang edgar.java form4 --ticker NVDA --last-days 30 --parse
-
-# JSON output
 jbang edgar.java form4 --ticker AAPL --date 2024-12-05 --json
 ```
 
-### Form 13F - Institutional Holdings
+---
+
+### form13f - Institutional Holdings
+
+Download Form 13F institutional holdings filings.
 
 ```bash
-# Berkshire Hathaway's latest holdings
+jbang edgar.java form13f [options]
+```
+
+| Option | Description |
+|--------|-------------|
+| `-f, --fund` | Fund name(s), comma-separated |
+| `-c, --cik` | CIK number(s), comma-separated |
+| `-q, --quarter` | Quarter (YYYY-Q1, YYYY-Q2, YYYY-Q3, YYYY-Q4) |
+| `-t, --ticker` | Filter holdings by ticker |
+| `--latest` | Download latest available 13F |
+| `--top` | Show top N holdings by value (default: 10) |
+| `--min-value` | Minimum position value in dollars |
+| `-o, --output` | Output directory |
+| `--list-only` | List filings without downloading |
+| `--parse` | Parse and display holdings |
+| `--csv` | Export holdings to CSV file |
+| `--json` | Output results as JSON |
+| `-v, --verbose` | Verbose output |
+
+**Examples:**
+```bash
 jbang edgar.java form13f --fund Berkshire --latest --parse
-
-# ARK Invest, top 50 positions, CSV export
 jbang edgar.java form13f --fund ARK --latest --parse --top 50 --csv ark.csv
-
-# Multiple funds
 jbang edgar.java form13f --fund "Berkshire,ARK,Bridgewater" --latest --parse
-
-# Specific quarter
 jbang edgar.java form13f --fund Berkshire --quarter 2024-Q3 --parse
-
-# Filter by minimum value ($1B+)
 jbang edgar.java form13f --fund Vanguard --latest --parse --min-value 1000000000
-
-# JSON output
 jbang edgar.java form13f --fund Berkshire --latest --json
 ```
 
-### Form 8-K - Material Events
+---
+
+### form8k - Material Events
+
+Download Form 8-K material events filings.
 
 ```bash
-# Single ticker, single date
+jbang edgar.java form8k [options]
+```
+
+| Option | Description |
+|--------|-------------|
+| `-t, --ticker` | Stock ticker(s), comma-separated |
+| `-c, --cik` | CIK number(s), comma-separated |
+| `-d, --date` | Single date (YYYY-MM-DD) |
+| `-s, --start` | Start date (YYYY-MM-DD) |
+| `-e, --end` | End date (YYYY-MM-DD) |
+| `-l, --last-days` | Download from last N days |
+| `-m, --max` | Maximum filings to download |
+| `--event-type` | Filter by event type (e.g., 2.02 for earnings) |
+| `-f, --format` | File format: xml, html, or both |
+| `-o, --output` | Output directory |
+| `--list-only` | List filings without downloading |
+| `--parse` | Parse and display event details |
+| `--csv` | Export results to CSV file |
+| `--json` | Output results as JSON |
+| `-v, --verbose` | Verbose output |
+
+**Examples:**
+```bash
 jbang edgar.java form8k --ticker AAPL --date 2024-12-05
-
-# Last 7 days
 jbang edgar.java form8k --ticker MSFT --last-days 7
-
-# Filter by event type (2.02 = earnings)
 jbang edgar.java form8k --ticker AAPL --last-days 30 --event-type 2.02 --parse
-
-# JSON output
 jbang edgar.java form8k --ticker AAPL --last-days 7 --json
 ```
 
+**Common 8-K Event Types:**
+| Item | Description |
+|------|-------------|
+| 1.01 | Material Agreement |
+| 2.02 | Earnings Results |
+| 5.02 | Departure/Election of Directors/Officers |
+| 7.01 | Regulation FD Disclosure |
+| 8.01 | Other Events |
+
+---
+
+### form10 - Annual & Quarterly Reports
+
+Download Form 10-K (annual) and 10-Q (quarterly) financial reports.
+
+```bash
+jbang edgar.java form10 [options]
+```
+
+| Option | Description |
+|--------|-------------|
+| `-t, --ticker` | Stock ticker(s), comma-separated |
+| `-c, --cik` | CIK number(s), comma-separated |
+| `--type` | Form type: 10-K, 10-Q, or both (default: both) |
+| `-y, --year` | Filter by fiscal year |
+| `-n, --count` | Number of recent filings to retrieve (default: 4) |
+| `--latest` | Download only the latest filing |
+| `-o, --output` | Output directory |
+| `--list-only` | List filings without downloading |
+| `--csv` | Export results to CSV file |
+| `--json` | Output results as JSON |
+| `-v, --verbose` | Verbose output |
+
+**Examples:**
+```bash
+jbang edgar.java form10 --ticker AAPL --type 10-K --latest
+jbang edgar.java form10 --ticker MSFT --count 4
+jbang edgar.java form10 --ticker GOOGL --type 10-Q --year 2024
+jbang edgar.java form10 --ticker AAPL,MSFT,GOOGL --latest
+jbang edgar.java form10 --ticker NVDA --count 8 --list-only
+jbang edgar.java form10 --ticker AAPL --latest --json
+```
+
+---
+
 ## Built-in Funds
 
-Use these names with `--fund`:
+Use these names with `--fund` in the form13f command:
 
 | Name | Investor |
 |------|----------|
@@ -112,35 +206,15 @@ jbang edgar.java form13f --cik 0001533063 --latest --parse
 
 ## Output
 
-Files are saved to `form4_filings/`, `form13f_filings/`, or `form8k_filings/` by default. Use `-o` to change.
+Files are saved to `form4_filings/`, `form13f_filings/`, `form8k_filings/`, or `form10_filings/` by default. Use `-o` to change.
 
 ### JSON Output
 
-Add `--json` to any command for JSON output instead of formatted tables:
-
-```bash
-jbang edgar.java form4 --ticker AAPL --date 2024-12-05 --json
-jbang edgar.java form13f --fund Berkshire --latest --json
-jbang edgar.java form8k --ticker MSFT --last-days 7 --json
-```
-
-JSON output includes filing metadata and parsed data (transactions, holdings, or events).
+Add `--json` to any command for JSON output instead of formatted tables. JSON output includes filing metadata and parsed data.
 
 ### CSV Export
 
 Use `--csv filename.csv` to export results.
-
-## Options
-
-Run `jbang edgar.java <command> --help` for full options.
-
-Common flags:
-- `--list-only` - list filings without downloading
-- `--parse` - parse and display details
-- `--csv` - export to CSV
-- `--json` - output as JSON
-- `-v, --verbose` - verbose output
-- `-m, --max` - limit number of filings
 
 ## Rate Limits
 
