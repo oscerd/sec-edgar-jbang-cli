@@ -216,6 +216,33 @@ Add `--json` to any command for JSON output instead of formatted tables. JSON ou
 
 Use `--csv filename.csv` to export results.
 
+## Example Scripts
+
+The `examples/` folder contains ready-to-use scripts:
+
+| Script | Description |
+|--------|-------------|
+| `daily-monitor.sh` | Monitor yesterday's insider trades |
+| `buffett-tracker.sh` | Track Berkshire Hathaway holdings |
+| `ark-tracker.sh` | Track ARK Invest holdings |
+| `smart-money-tracker.sh` | Track multiple top funds |
+| `who-owns-stock.sh` | See which funds own a specific stock |
+| `find-popular-stocks.sh` | Find stocks owned by multiple funds |
+| `annual-reports.sh` | Download 10-K filings for a company |
+| `quarterly-reports.sh` | Download 10-Q filings for a company |
+| `company-filings.sh` | Download all filings (4, 8-K, 10-K/Q) for a company |
+| `compare-companies.sh` | Download latest 10-K for multiple companies |
+| `research-company.sh` | Comprehensive Form 4 research |
+| `bulk-download.sh` | Bulk download for multiple tickers |
+
+**Usage:**
+```bash
+chmod +x examples/*.sh
+./examples/buffett-tracker.sh
+./examples/annual-reports.sh AAPL
+./examples/company-filings.sh MSFT
+```
+
 ## Rate Limits
 
 Built-in 110ms delay between requests per SEC guidelines.
